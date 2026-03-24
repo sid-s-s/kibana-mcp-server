@@ -9,26 +9,40 @@ import axios from "axios";
 import * as fs from "fs";
 import * as path from "path";
 
-// Configuration
+// ==========================================
+// CONFIGURATION & ENVIRONMENT
+// ==========================================
 const ELASTIC_URL = process.env.ELASTIC_URL || 'http://localhost:9200';
 const ELASTIC_API_KEY = process.env.ELASTIC_API_KEY;
 const KIBANA_URL = process.env.KIBANA_URL || 'http://localhost:5601';
 
-// Initialize Elasticsearch Client
-const esClient = new Client({
+// TODO: If your organization uses self-signed certificates for internal Elastic clusters, 
+// you must configure the TLS/SSL settings here.
+const esClientConfig: any = {
     node: ELASTIC_URL,
-    auth: ELASTIC_API_KEY ? { apiKey: ELASTIC_API_KEY } : undefined
-});
+    auth: ELASTIC_API_KEY ? { apiKey: ELASTIC_API_KEY } : undefined,
+    // tls: {
+    //   ca: fs.readFileSync(process.env.ELASTIC_CA_CERT_PATH),
+    //   rejectUnauthorized: true
+    // }
+};
 
-// Configure Axios for Kibana API
+const esClient = new Client(esClientConfig);
+
 const kibanaHeaders: Record<string, string> = {
     'kbn-xsrf': 'true',
     'Content-Type': 'application/json'
 };
+
 if (ELASTIC_API_KEY) {
     kibanaHeaders['Authorization'] = `ApiKey ${ELASTIC_API_KEY}`;
+} else {
+    console.error("WARNING: No ELASTIC_API_KEY provided. Kibana dashboard creation and Elastic queries may fail in production.");
 }
 
+// ==========================================
+// MCP SERVER INITIALIZATION
+// ==========================================
 const server = new Server(
     {
         name: "kibana-mcp-server",
@@ -41,7 +55,9 @@ const server = new Server(
     }
 );
 
-// Register Tools
+// ==========================================
+// TOOL REGISTRY
+// ==========================================
 server.setRequestHandler(ListToolsRequestSchema, async () => {
     return {
         tools: [
@@ -53,6 +69,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                     properties: {
                         keyword: { type: "string", description: "Keyword or lucene query to search for" },
                         hoursBack: { type: "number", description: "Number of hours to look back" },
+                        // TODO: Update the default index description if your team uses a specific prefix (e.g. 'bank-app-*')
                         index: { type: "string", description: "Elasticsearch index pattern, e.g. 'logs-*'" }
                     },
                     required: ["keyword", "hoursBack", "index"]
@@ -114,7 +131,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     };
 });
 
-// Tool Handlers
+// ==========================================
+// TOOL EXECUTIONS
+// ==========================================
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
 
@@ -130,11 +149,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                         filter: [{ range: { "@timestamp": { gte: `now-${hoursBack}h/h` } } }]
                     }
                 },
-                size: 50
+                size: 50 // TODO: Adjust payload size limit based on your LLM context window limits
             });
 
             const logs = response.hits.hits.map(h => {
                 const source = h._source as any;
+                // TODO: Map to your specific log structure. E.g., if you use nested JSON fields for log levels, adjust here.
                 return `[${source['@timestamp']}] ID: ${h._id} | ${source.level || source['log.level'] || 'INFO'}: ${source.message || JSON.stringify(source)}`;
             }).join('\n');
 
@@ -145,10 +165,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         if (name === "get_log_details") {
             const { index, documentId } = args as { index: string; documentId: string };
-            const response = await esClient.get({
-                index,
-                id: documentId
-            });
+            const response = await esClient.get({ index, id: documentId });
 
             return {
                 content: [{ type: "text", text: JSON.stringify(response._source, null, 2) }]
@@ -168,7 +185,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 size: 0,
                 aggs: {
                     status_codes: {
-                        terms: { field: "http.response.status_code" }
+                        terms: { field: "http.response.status_code" } // TODO: Update field name if your bank uses a custom schema (e.g. 'response.status')
                     },
                     log_levels: {
                         terms: { field: "log.level" }
@@ -190,12 +207,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 try {
                     entries = await fs.promises.readdir(currentPath, { withFileTypes: true });
                 } catch (err) {
+                    console.error(`Failed to read directory ${currentPath}:`, err);
                     return;
                 }
 
                 for (const entry of entries) {
                     const fullPath = path.join(currentPath, entry.name);
-                    if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== '.git') {
+                    if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== '.git' && entry.name !== 'target' && entry.name !== 'build') {
                         await walk(fullPath);
                     } else if (entry.isFile()) {
                         const ext = path.extname(entry.name);
@@ -214,6 +232,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                             while ((match = nodeRegex.exec(content)) !== null) {
                                 endpoints.push(`${match[1].toUpperCase()} ${match[2]}`);
                             }
+
+                            // TODO: If you use .NET (C#) in your team, add a Regex here for `[HttpGet("route")]` parsing.
                         }
                     }
                 }
@@ -229,7 +249,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (name === "create_api_dashboard") {
             const { dashboardName, endpoints } = args as { dashboardName: string; endpoints: string[] };
 
-            // Simple Markdown Panel listing the endpoints
             const markdownPanel = {
                 gridData: { x: 0, y: 0, w: 24, h: 10, i: "1" },
                 version: "8.0.0",
@@ -239,6 +258,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 embeddableConfig: {
                     markdown: `# ${dashboardName}\n\nThis dashboard monitors the following dynamically discovered endpoints:\n` +
                         endpoints.map(e => `- \`${e}\``).join('\n')
+                    // TODO: Add Lens visualizations here programmatically (e.g. visualizing latency over time for these exact endpoints).
                 }
             };
 
@@ -268,8 +288,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     content: [{ type: "text", text: `Success! Dashboard created at:\n${dashboardUrl}` }]
                 };
             } catch (axiosErr: any) {
+                console.error("Kibana API Error:", axiosErr.response?.data || axiosErr.message);
                 return {
-                    content: [{ type: "text", text: `Failed to create Kibana dashboard: ${axiosErr.response?.data?.message || axiosErr.message}` }]
+                    content: [{ type: "text", text: `Failed to create Kibana dashboard: ${axiosErr.response?.data?.message || axiosErr.message}` }],
+                    isError: true
                 };
             }
         }
@@ -279,6 +301,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             isError: true,
         };
     } catch (error: any) {
+        console.error(`Error executing ${name}:`, error);
         return {
             content: [{ type: "text", text: `Error executing ${name}: ${error.message}` }],
             isError: true,
@@ -286,11 +309,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
 });
 
-// Run Server
+// ==========================================
+// SERVER STARTUP
+// ==========================================
 async function main() {
     const transport = new StdioServerTransport();
     await server.connect(transport);
-    console.error("Kibana MCP Server running on stdio");
+
+    // Stderr is used for logging in MCP without breaking the stdout JSON protocol
+    console.error("Kibana MCP Server running...");
+    if (!ELASTIC_URL) console.error("TODO: Please ensure ELASTIC_URL is set in your environment variables.");
 }
 
-main().catch(console.error);
+main().catch(error => {
+    console.error("Fatal error starting server:", error);
+    process.exit(1);
+});
