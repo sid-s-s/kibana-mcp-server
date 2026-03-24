@@ -1,0 +1,21 @@
+{
+  "name": "kibana-mcp-server",
+  "version": "1.0.0",
+  "description": "Kibana/Elasticsearch Log Analysis and Dashboard generating MCP Server",
+  "main": "build/index.js",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node build/index.js",
+    "dev": "tsc --watch"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.4",
+    "@elastic/elasticsearch": "^8.13.0",
+    "axios": "^1.6.8"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "@types/node": "^20.0.0"
+  }
+}
